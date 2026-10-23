@@ -24,7 +24,6 @@ DESTINATION_PROPERTY_KEYS = (
     "time_segment",
     "leave_kind",
     "source_message_url",
-    "calendar_display",
 )
 
 
@@ -89,16 +88,6 @@ def _property_map(resource: dict, required: tuple, label: str) -> None:
         raise ConfigError("{}.properties values must be unique".format(label))
 
 
-def _string_list(parent: dict, key: str, label: str) -> None:
-    values = parent.get(key)
-    if not isinstance(values, list) or not values or not all(
-        isinstance(value, str) and value.strip() for value in values
-    ):
-        raise ConfigError("{}.{} must be a non-empty string list".format(label, key))
-    if len(values) != len(set(values)):
-        raise ConfigError("{}.{} values must be unique".format(label, key))
-
-
 def _validate_config(config: dict) -> None:
     if config.get("schema_version") != 4:
         raise ConfigError("config schema_version must be 4")
@@ -139,70 +128,21 @@ def _validate_config(config: dict) -> None:
         DESTINATION_PROPERTY_KEYS,
         "config.notion.destination",
     )
-    if set(destination["properties"]) != set(DESTINATION_PROPERTY_KEYS):
+    if set(destination["properties"]) - {"calendar_display"} != set(DESTINATION_PROPERTY_KEYS):
         raise ConfigError(
             "destination properties must be title, date, person, time_segment, "
-            "leave_kind, source_message_url, and calendar_display only"
+            "leave_kind, and source_message_url (optional legacy calendar_display)"
         )
-    calendar_view_ids = destination.get("calendar_view_ids")
-    if not isinstance(calendar_view_ids, list) or not calendar_view_ids:
-        raise ConfigError(
-            "config.notion.destination.calendar_view_ids must be a non-empty list"
-        )
-    if len(calendar_view_ids) != len(set(calendar_view_ids)) or not all(
-        isinstance(view_id, str) and UUID_RE.fullmatch(view_id) is not None
-        for view_id in calendar_view_ids
-    ):
-        raise ConfigError(
-            "config.notion.destination.calendar_view_ids must contain unique UUIDs"
-        )
-    _string(
-        destination,
-        "calendar_display_formula",
-        "config.notion.destination",
-    )
-
-    parser = _object(config, "parser", "config")
-    for key in ("attendance_types", "time_segments", "statuses"):
-        _string_list(parser, key, "config.parser")
-    if "heading_aliases" in parser:
-        aliases = parser["heading_aliases"]
-        if not isinstance(aliases, dict) or not aliases or not all(
-            isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
-            for key, value in aliases.items()
-        ):
-            raise ConfigError("config.parser.heading_aliases must map non-empty strings")
-    if "종일" not in parser["time_segments"]:
-        raise ConfigError("config.parser.time_segments must include 종일")
-    if not {"신청", "취소"}.issubset(set(parser["statuses"])):
-        raise ConfigError("config.parser.statuses must include 신청 and 취소")
 
     sync = _object(config, "sync", "config")
     days = sync.get("first_run_days")
     if type(days) is not int or days <= 0:
         raise ConfigError("config.sync.first_run_days must be a positive integer")
     _string(sync, "timezone", "config.sync")
-    titles = _object(sync, "titles", "config.sync")
-    if set(titles) != {"leave", "substitute_leave"}:
-        raise ConfigError(
-            "config.sync.titles must contain leave and substitute_leave only"
-        )
-    for key in ("leave", "substitute_leave"):
-        _string(titles, key, "config.sync.titles")
-
-    if "included_leave_types" in sync:
-        _string_list(sync, "included_leave_types", "config.sync")
-    if "leave_kind_by_attendance_type" in sync:
-        mapping = sync["leave_kind_by_attendance_type"]
-        if not isinstance(mapping, dict) or not all(
-            isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
-            for key, value in mapping.items()
-        ):
-            raise ConfigError(
-                "config.sync.leave_kind_by_attendance_type must map non-empty strings"
-            )
-    if "holiday_work_type" in sync:
-        _string(sync, "holiday_work_type", "config.sync")
+    if "excluded_attendance_name_phrases" in sync:
+        phrases = sync["excluded_attendance_name_phrases"]
+        if not isinstance(phrases, list) or not all(isinstance(phrase, str) and phrase.strip() for phrase in phrases):
+            raise ConfigError("config.sync.excluded_attendance_name_phrases must be a list of non-empty strings")
 
 
 def _validate_state(state: dict) -> None:

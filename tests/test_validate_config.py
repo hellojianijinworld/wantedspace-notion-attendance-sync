@@ -137,16 +137,37 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertEqual(config["slack"]["api"]["token_env"], "SLACK_BOT_TOKEN")
         self.assertEqual(config["notion"]["api"]["token_env"], "NOTION_API_KEY")
 
-    def test_repository_calendar_formula_validates_the_materialized_title(self):
+    def test_repository_config_omits_legacy_parser_mapping_and_calendar_requirements(self):
         config_path = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            config["notion"]["destination"]["calendar_display_formula"],
-            (
-                'prop("휴무") == format(prop("동료")) + " " + '
-                'prop("시간대") + " " + prop("휴무 종류")'
-            ),
-        )
+        self.assertNotIn("parser", config)
+        self.assertNotIn("titles", config["sync"])
+        self.assertNotIn("included_leave_types", config["sync"])
+        self.assertNotIn("calendar_display_formula", config["notion"]["destination"])
+        self.assertNotIn("calendar_view_ids", config["notion"]["destination"])
+        self.assertNotIn("calendar_display", config["notion"]["destination"]["properties"])
+
+    def test_minimal_config_accepts_no_parser_or_title_or_calendar_policy(self):
+        config = make_config()
+        del config["parser"]
+        del config["sync"]["titles"]
+        destination = config["notion"]["destination"]
+        del destination["calendar_view_ids"]
+        del destination["calendar_display_formula"]
+        del destination["properties"]["calendar_display"]
+        self.validate(config)
+
+    def test_old_policy_fields_are_ignored_and_exclusion_policy_is_validated(self):
+        config = make_config()
+        config["parser"] = {"attendance_types": None, "heading_aliases": None}
+        config["sync"].update(titles=None, included_leave_types=None, leave_kind_by_attendance_type=None)
+        self.validate(config)
+        config["sync"]["excluded_attendance_name_phrases"] = []
+        self.validate(config)
+        for invalid in ("외근", [""], [" "] , [1], None):
+            config["sync"]["excluded_attendance_name_phrases"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(validator.ConfigError):
+                self.validate(config)
 
     def test_source_mapping_destination_and_properties_are_all_replaceable(self):
         config = make_config()
@@ -217,19 +238,8 @@ class ConfigValidationTests(unittest.TestCase):
             lambda value: value["notion"]["destination"]["properties"].pop(
                 "leave_kind"
             ),
-            lambda value: value["notion"]["destination"]["properties"].pop(
-                "calendar_display"
-            ),
-            lambda value: value["notion"]["destination"].pop("calendar_view_ids"),
-            lambda value: value["notion"]["destination"].pop(
-                "calendar_display_formula"
-            ),
             lambda value: value["notion"]["destination"]["properties"].__setitem__(
                 "extra", "불필요"
-            ),
-            lambda value: value["sync"]["titles"].__setitem__("leave", ""),
-            lambda value: value["sync"]["titles"].pop(
-                "substitute_leave"
             ),
             lambda value: value["sync"].pop("first_run_days"),
         )

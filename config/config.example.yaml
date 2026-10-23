@@ -37,57 +37,20 @@
         "person": "동료",
         "time_segment": "시간대",
         "leave_kind": "휴무 종류",
-        "source_message_url": "Slack 메시지 링크",
-        "calendar_display": "캘린더 표시"
-      },
-      "calendar_view_ids": [
-        "00000000-0000-0000-0000-000000000003"
-      ],
-      "calendar_display_formula": "prop(\"휴무\") == format(prop(\"동료\")) + \" \" + prop(\"시간대\") + \" \" + prop(\"휴무 종류\")"
+        "source_message_url": "Slack 메시지 링크"
+      }
     }
-  },
-  "parser": {
-    "attendance_types": [
-      "연차",
-      "재택근무",
-      "외근",
-      "외근-간주",
-      "휴일근로",
-      "예비군 공가",
-      "건강검진",
-      "특별휴가",
-      "경조사"
-    ],
-    "heading_aliases": {
-      "본인 및 배우자의 조부모 / 외조부모 상": "경조사"
-    },
-    "time_segments": [
-      "종일",
-      "오전",
-      "오후"
-    ],
-    "statuses": [
-      "신청",
-      "취소"
-    ]
   },
   "sync": {
     "first_run_days": 180,
     "timezone": "Asia/Seoul",
-    "included_leave_types": [
-      "연차",
-      "특별휴가",
-      "건강검진",
-      "예비군 공가",
-      "경조사"
-    ],
-    "leave_kind_by_attendance_type": {
-      "경조사": "경조사"
-    },
-    "holiday_work_type": "휴일근로",
-    "titles": {
-      "leave": "휴무",
-      "substitute_leave": "대휴"
-    }
+    "excluded_attendance_name_phrases": [
+      "재택근무",
+      "외근",
+      "휴일근로",
+      "휴일근무",
+      "연장근로",
+      "연장근무"
+    ]
   }
 }

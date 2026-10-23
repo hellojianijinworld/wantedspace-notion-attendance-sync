@@ -220,6 +220,19 @@ class SlackApiClientTests(unittest.TestCase):
         self.assertIs(second["json"]["inclusive"], False)
         self.assertEqual(second["json"]["cursor"], "cursor-2")
 
+    def test_exact_message_lookup_is_inclusive_and_checks_bot_channel_and_timestamp(self):
+        exact = {"ts": "100.000001", "user": "UWANTED", "text": "source"}
+        http = FakeHTTP([FakeResponse(200, {"ok": True, "messages": [exact]})])
+        client = sync.SlackClient(slack_config(), token="slack-token", http=http)
+        self.assertEqual(client.fetch_message("100.000001"), exact)
+        self.assertEqual(http.requests[0]["json"], {
+            "channel": "CTEST", "oldest": "100.000001", "latest": "100.000001", "inclusive": True, "limit": 1,
+        })
+        for invalid in (dict(exact, user="OTHER"), dict(exact, ts="100.000002"), dict(exact, channel="OTHER")):
+            http = FakeHTTP([FakeResponse(200, {"ok": True, "messages": [invalid]})])
+            client = sync.SlackClient(slack_config(), token="slack-token", http=http)
+            self.assertIsNone(client.fetch_message("100.000001"))
+
     def test_429_retries_same_request_after_retry_after_seconds(self):
         http = FakeHTTP(
             [

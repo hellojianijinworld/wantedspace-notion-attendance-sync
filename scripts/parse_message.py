@@ -1,9 +1,4 @@
-"""Parse the deterministic WantedSpace attendance message formats.
-
-The parser deliberately accepts only the eight attendance families observed in
-the verified history.  Unknown headings fail closed so a new bot format cannot
-silently corrupt the Notion database.
-"""
+"""Extract attendance identity without canonicalizing source names."""
 
 import re
 from dataclasses import dataclass
@@ -37,11 +32,6 @@ class ParsedAttendance:
 
 
 HEADING_RE = re.compile(r"^\*(?P<heading>[^\n*]+)\*\s*$", re.MULTILINE)
-APPLICANT_RE = re.compile(
-    r"^>\s*신청인\s*:\s*(?P<name>[가-힣]+)\s*"
-    r"\(\s*(?P<alias>[A-Za-z]+)\s*\)\s*$",
-    re.MULTILINE,
-)
 FIELD_RE = re.compile(r"^>\s*(?P<name>[^:\n]+?)\s*:\s*(?P<value>.*?)\s*$", re.MULTILINE)
 DATE_RANGE_RE = re.compile(
     r"^\s*(?P<start_month>\d{1,2})월\s*(?P<start_day>\d{1,2})일"
@@ -51,17 +41,7 @@ DATE_RANGE_RE = re.compile(
     r"(?:\s*(?P<segment>오전|오후))?\s*$"
 )
 NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
-ALLOWED_FIELDS = {
-    "신청인",
-    "일정",
-    "사유",
-    "연차사용",
-    "사용 일수",
-    "장소",
-    "휴일대체 일정",
-    "대체휴가 발생",
-    "보상휴가 발생",
-}
+IDENTITY_FIELDS = {"신청인", "일정", "휴일대체 일정"}
 
 
 def normalize_applicant(display: str) -> Tuple[str, str]:
@@ -73,7 +53,7 @@ def normalize_applicant(display: str) -> Tuple[str, str]:
         display,
     )
     if match is None:
-        raise ParseError("invalid applicant: {}".format(display))
+        raise ParseError("invalid applicant")
     name = match.group("name")
     alias = match.group("alias")
     return "{}({})".format(name, alias), "{}|{}".format(name, alias.lower())
@@ -122,28 +102,31 @@ def _parse_number(fields: dict, name: str) -> Optional[float]:
         return None
     raw = raw.strip()
     if NUMBER_RE.fullmatch(raw) is None:
-        raise ParseError("invalid number in {}".format(name))
+        return None
     return float(raw)
 
 
-def _parse_heading(raw: str, allowed_types: set) -> Tuple[str, str, str]:
+def _parse_heading(raw: str) -> Tuple[str, Optional[str], str]:
     status = "취소" if re.search(r"\s*\(취소\)\s*$", raw) else "신청"
     core = re.sub(r"\s*\(취소\)\s*$", "", raw).strip()
-    if not core.endswith(" 신청"):
-        raise ParseError("unknown attendance heading")
-    core = core[: -len(" 신청")].strip()
-    if core.startswith("[공가] "):
-        core = core[len("[공가] ") :]
-
-    segment = "종일"
+    marker = re.search(r"\s+신청$", core)
+    if marker is None:
+        raise ParseError("missing attendance application marker")
+    core = core[:marker.start()].strip()
+    segment = None
     segment_match = re.search(r"\s*\((오전|오후)\)\s*$", core)
     if segment_match:
         segment = segment_match.group(1)
-        core = core[: segment_match.start()].strip()
-    attendance_type = core
-    if attendance_type not in allowed_types:
-        raise ParseError("unknown attendance heading")
-    return attendance_type, segment, status
+        core = core[:segment_match.start()].strip()
+    if re.search(
+        r"\(\s*(?:(?:오전|오후)\s*)?(?:"
+        r"(?:\d+(?:\.\d+)?\s*)?(?:시간|분)(?:\s*\d+\s*분)?"
+        r"|\d{1,2}:\d{2}(?:\s*[-~]\s*\d{1,2}:\d{2})?)\s*\)$", core
+    ):
+        raise ParseError("unsupported heading time syntax")
+    if not core:
+        raise ParseError("missing attendance name")
+    return core, segment, status
 
 
 def parse_message(
@@ -153,31 +136,22 @@ def parse_message(
     message_ts: str,
     parser_config: dict,
 ) -> ParsedAttendance:
-    """Parse one WantedSpace bot message into a canonical attendance record."""
+    """Parse one bot message; parser_config remains accepted for compatibility."""
     if not isinstance(text, str):
         raise ParseError("message text must be text")
     normalized = unescape(text).replace("\r\n", "\n").replace("\r", "\n")
 
-    heading_match = HEADING_RE.search(normalized)
-    if heading_match is None:
-        raise ParseError("unknown attendance heading")
-    allowed_types = set(parser_config.get("attendance_types", ()))
-    heading = heading_match.group("heading").strip()
-    aliases = parser_config.get("heading_aliases", {})
-    if isinstance(aliases, dict):
-        heading_core = re.sub(r"\s*\(취소\)\s*$", "", heading).strip()
-        heading_core = re.sub(r"\s+신청\s*$", "", heading_core).strip()
-        heading = "{} 신청".format(aliases.get(heading_core, heading_core))
-        if "(취소)" in heading_match.group("heading"):
-            heading += " (취소)"
-    attendance_type, heading_segment, status = _parse_heading(heading, allowed_types)
+    headings = list(HEADING_RE.finditer(normalized))
+    if len(headings) != 1:
+        raise ParseError("missing or duplicate attendance heading")
+    attendance_type, heading_segment, status = _parse_heading(
+        headings[0].group("heading").strip()
+    )
 
     fields = {}
     for match in FIELD_RE.finditer(normalized):
         name = match.group("name").strip()
-        if name not in ALLOWED_FIELDS:
-            raise ParseError("unknown field: {}".format(name))
-        if name in fields:
+        if name in IDENTITY_FIELDS and name in fields:
             raise ParseError("duplicate field: {}".format(name))
         fields[name] = match.group("value").strip()
 
@@ -189,15 +163,13 @@ def parse_message(
     if "일정" not in fields:
         raise ParseError("missing or invalid schedule")
     start, end, schedule_segment = _parse_date_range(fields["일정"], posted_at)
-    time_segment = heading_segment
-    if heading_segment == "종일" and schedule_segment:
-        time_segment = schedule_segment
+    if heading_segment and schedule_segment and heading_segment != schedule_segment:
+        raise ParseError("heading and schedule time segment disagree")
+    time_segment = heading_segment or schedule_segment or "종일"
 
     leave_days = _parse_number(fields, "연차사용")
     if leave_days is None:
         leave_days = _parse_number(fields, "사용 일수")
-    if attendance_type == "연차" and leave_days is None:
-        raise ParseError("연차 requires 연차사용")
 
     substitute_start = substitute_end = substitute_segment = None
     if "휴일대체 일정" in fields:
@@ -207,11 +179,6 @@ def parse_message(
 
     alternative_leave_days = _parse_number(fields, "대체휴가 발생")
     compensatory_leave_days = _parse_number(fields, "보상휴가 발생")
-    if attendance_type == "휴일근로" and substitute_start is None:
-        if alternative_leave_days is None or compensatory_leave_days is None:
-            raise ParseError(
-                "휴일근로 requires 휴일대체 일정 or 대체휴가 and 보상휴가"
-            )
 
     return ParsedAttendance(
         source_key="{}:{}".format(channel_id, message_ts),

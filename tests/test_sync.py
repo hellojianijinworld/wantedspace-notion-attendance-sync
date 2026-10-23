@@ -166,6 +166,12 @@ class FakeSlack:
         self.messages = list(messages)
         self.oldest_calls = []
         self.events = events
+        self.exact_messages = {}
+        self.exact_calls = []
+
+    def fetch_message(self, ts):
+        self.exact_calls.append(ts)
+        return self.exact_messages.get(ts)
 
     def fetch_messages_since(self, oldest_ts):
         self.oldest_calls.append(oldest_ts)
@@ -274,17 +280,22 @@ class MinimalRoutingTests(unittest.TestCase):
     def run_engine(self, root, messages, notion, *, dry_run=False):
         path = Path(root) / "checkpoint.json"
         path.write_text(json.dumps(state()), encoding="utf-8")
-        engine = sync.SyncEngine(make_config(), path, FakeSlack(messages), notion)
+        slack = FakeSlack(messages)
+        slack.exact_messages = {
+            "90.000001": slack_message("90.000001"),
+            "90.000002": slack_message("90.000002", heading="대체휴가 신청"),
+        }
+        engine = sync.SyncEngine(make_config(), path, slack, notion)
         result = engine.run(dry_run=dry_run, now=NOW)
         return result, path
 
     def test_leave_families_create_calendar_titles_and_separate_time_segments(self):
         cases = (
-            ("연차 신청", "7월 20일(월)", "Olivia Kim 종일 휴무", "종일", date(2026, 7, 20)),
-            ("연차(오후) 신청", "7월 20일(월) 오후", "Olivia Kim 오후 휴무", "오후", date(2026, 7, 20)),
-            ("특별휴가 신청", "7월 21일(화)", "Olivia Kim 종일 휴무", "종일", date(2026, 7, 21)),
-            ("건강검진(오전) 신청", "7월 22일(수) 오전", "Olivia Kim 오전 휴무", "오전", date(2026, 7, 22)),
-            ("[공가] 예비군 공가 신청", "7월 23일(목)", "Olivia Kim 종일 휴무", "종일", date(2026, 7, 23)),
+            ("연차 신청", "7월 20일(월)", "Olivia Kim 종일 연차", "종일", date(2026, 7, 20)),
+            ("연차(오후) 신청", "7월 20일(월) 오후", "Olivia Kim 오후 연차", "오후", date(2026, 7, 20)),
+            ("특별휴가 신청", "7월 21일(화)", "Olivia Kim 종일 특별휴가", "종일", date(2026, 7, 21)),
+            ("건강검진(오전) 신청", "7월 22일(수) 오전", "Olivia Kim 오전 건강검진", "오전", date(2026, 7, 22)),
+            ("[공가] 예비군 공가 신청", "7월 23일(목)", "Olivia Kim 종일 [공가] 예비군 공가", "종일", date(2026, 7, 23)),
         )
         for index, (heading, schedule, expected_title, expected_segment, expected_date) in enumerate(cases, 1):
             with self.subTest(heading=heading), tempfile.TemporaryDirectory() as temp:
@@ -303,7 +314,7 @@ class MinimalRoutingTests(unittest.TestCase):
                         "kwargs": {
                             "title": expected_title,
                             "time_segment": expected_segment,
-                            "leave_kind": "휴무",
+                            "leave_kind": expected_title.split(expected_segment + " ", 1)[1],
                             "start_date": expected_date,
                             "end_date": expected_date,
                             "person_id": "person-1",
@@ -362,9 +373,9 @@ class MinimalRoutingTests(unittest.TestCase):
                 {
                     "args": (),
                     "kwargs": {
-                        "title": "Olivia Kim 오후 대휴",
+                        "title": "Olivia Kim 오후 휴일근로",
                         "time_segment": "오후",
-                        "leave_kind": "대휴",
+                        "leave_kind": "휴일근로",
                         "start_date": date(2026, 7, 25),
                         "end_date": date(2026, 7, 25),
                         "person_id": "person-1",
@@ -407,7 +418,7 @@ class MinimalRoutingTests(unittest.TestCase):
     def test_cancellation_matches_title_segment_person_and_date(self):
         rows = [
             attendance(page_id="exact"),
-            attendance(page_id="wrong-kind", title="Olivia Kim 종일 대휴", leave_kind="대휴"),
+            attendance(page_id="wrong-kind", title="Olivia Kim 종일 대휴", leave_kind="대휴", source_message_url="https://test-workspace.slack.com/archives/CTEST/p90000002"),
             attendance(page_id="wrong-segment", title="Olivia Kim 오전 휴무", time_segment="오전"),
             attendance(page_id="wrong-person", person_id="person-2"),
             attendance(page_id="wrong-date", start_date="2026-07-21", end_date="2026-07-21"),
