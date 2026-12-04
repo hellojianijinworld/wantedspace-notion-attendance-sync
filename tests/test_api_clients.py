@@ -463,6 +463,94 @@ class NotionApiClientTests(unittest.TestCase):
         self.assertEqual(len(http.requests), 3)
         self.assertEqual(sleeps, [2.0, 2.0])
 
+    def test_attendance_query_ignores_manual_row_without_source_link(self):
+        managed = attendance_notion_row(
+            "managed-page",
+            title="Hong GilDong 종일 연차",
+            person_id="person-1",
+            start_date="2026-12-02",
+            end_date=None,
+            time_segment="종일",
+            leave_kind="연차",
+            source_message_url="https://test-workspace.slack.com/archives/CTEST/p1796000000000001",
+        )
+        for empty_source in (None, ""):
+            with self.subTest(source_message_url=empty_source):
+                manual = attendance_notion_row(
+                    "manual-page",
+                    title="",
+                    person_id="person-1",
+                    start_date="2026-12-01",
+                    end_date=None,
+                    time_segment=None,
+                    leave_kind=None,
+                    source_message_url=empty_source,
+                )
+                manual["properties"]["이름"]["title"] = []
+                manual["properties"]["시간대"]["select"] = None
+                http = FakeHTTP([FakeResponse(200, {
+                    "results": [managed, manual], "has_more": False, "next_cursor": None,
+                })])
+                client = sync.NotionClient(notion_config(), token="notion-token", http=http)
+
+                rows = client.load_attendance()
+
+                self.assertEqual([row["page_id"] for row in rows], ["managed-page"])
+                self.assertEqual(len(http.requests), 1)
+                self.assertEqual(http.requests[0]["method"], "POST")
+                self.assertTrue(http.requests[0]["url"].endswith("/data_sources/attendance-data-source/query"))
+
+    def test_managed_attendance_with_blank_title_still_fails_closed(self):
+        managed = attendance_notion_row(
+            "managed-page",
+            title="",
+            person_id="person-1",
+            start_date="2026-12-02",
+            end_date=None,
+            time_segment="종일",
+            leave_kind="연차",
+            source_message_url="https://test-workspace.slack.com/archives/CTEST/p1796000000000001",
+        )
+        managed["properties"]["이름"]["title"] = []
+        http = FakeHTTP([FakeResponse(200, {
+            "results": [managed], "has_more": False, "next_cursor": None,
+        })])
+        client = sync.NotionClient(notion_config(), token="notion-token", http=http)
+
+        with self.assertRaisesRegex(sync.NotionDataError, "invalid title"):
+            client.load_attendance()
+
+    def test_attendance_source_property_must_exist_and_have_url_shape(self):
+        invalid_properties = (
+            None,
+            {"type": "rich_text", "rich_text": []},
+            {"type": "url"},
+            "not-a-property-object",
+        )
+        for source_property in invalid_properties:
+            with self.subTest(source_property=source_property):
+                row = attendance_notion_row(
+                    "managed-page",
+                    title="Hong GilDong 종일 연차",
+                    person_id="person-1",
+                    start_date="2026-12-02",
+                    end_date=None,
+                    time_segment="종일",
+                    leave_kind="연차",
+                    source_message_url=None,
+                )
+                if source_property is None:
+                    del row["properties"]["Slack 메시지 링크"]
+                else:
+                    row["properties"]["Slack 메시지 링크"] = source_property
+                http = FakeHTTP([FakeResponse(200, {
+                    "results": [row], "has_more": False, "next_cursor": None,
+                })])
+                client = sync.NotionClient(notion_config(), token="notion-token", http=http)
+
+                with self.assertRaises(sync.NotionDataError):
+                    client.load_attendance()
+
     def test_attendance_query_loads_time_segment_leave_kind_and_source_url(self):
         first_page = attendance_notion_row(
             "attendance-page-1",

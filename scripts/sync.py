@@ -335,14 +335,22 @@ class NotionClient:
             page_id = page.get("id") if isinstance(page, dict) else None
             if not isinstance(properties, dict) or not isinstance(page_id, str):
                 raise NotionDataError("attendance page is malformed")
+            source_property = properties.get(names["source_message_url"])
+            if (
+                not isinstance(source_property, dict)
+                or source_property.get("type") != "url"
+                or "url" not in source_property
+            ):
+                raise NotionDataError("attendance source property must exist and have URL type")
+            source_message_url = source_property["url"]
+            if source_message_url is None or source_message_url == "":
+                # Rows without a source belong to manual calendar use, not this worker.
+                continue
             people = properties.get(names["person"], {}).get("people")
             date_value = properties.get(names["date"], {}).get("date")
             title = _plain_text(properties.get(names["title"]))
             time_segment = _select_name(properties.get(names["time_segment"]))
             leave_kind = _select_name(properties.get(names["leave_kind"]))
-            source_message_url = properties.get(
-                names["source_message_url"], {}
-            ).get("url")
             if not isinstance(people, list) or len(people) != 1:
                 raise NotionDataError(
                     "attendance page {} must have exactly one person".format(page_id)
