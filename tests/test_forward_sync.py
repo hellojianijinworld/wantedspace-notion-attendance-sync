@@ -115,9 +115,69 @@ class ForwardSyncTests(unittest.TestCase):
             slack_message("100.000002", heading="휴일근로(3시간) 신청",
                           extra=">휴일대체 일정:"),
         ])
-        self.assertEqual(result["counts"]["deferred"], 2)
+        self.assertEqual(result["counts"]["created"], 1)
+        self.assertEqual(result["counts"]["deferred"], 1)
+        self.assertEqual(result["counts"]["skipped_no_rest_date"], 0)
+        self.assertEqual(self.notion.create_calls[0]["kwargs"]["time_segment"], "오후")
+
+    def test_hourly_work_uses_replacement_day_or_afternoon_and_cancels_exact_source(self):
+        result, _ = self.run_sync([
+            slack_message("100.000001", heading="휴일근로(2시간) 신청",
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일"),
+            slack_message("100.000002", heading="휴일근로(3시간) 신청",
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후"),
+            slack_message("100.000003", heading="휴일근로(2시간) 신청 (취소)",
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일"),
+        ])
+        self.assertEqual(result["counts"]["created"], 2)
+        self.assertEqual(result["counts"]["canceled"], 1)
+        self.assertEqual(result["counts"]["deferred"], 0)
+        payloads = [call["kwargs"] for call in self.notion.create_calls]
+        self.assertEqual([item["leave_kind"] for item in payloads], ["휴일근로(2시간)", "휴일근로(3시간)"])
+        self.assertEqual([item["time_segment"] for item in payloads], ["종일", "오후"])
+        self.assertEqual([item["start_date"].isoformat() for item in payloads], ["2026-07-25"] * 2)
+        self.assertEqual([item["title"] for item in payloads],
+                         ["Olivia Kim 종일 휴일근로(2시간)", "Olivia Kim 오후 휴일근로(3시간)"])
+        self.assertEqual(self.notion.trash_calls, ["created-1"])
+        self.assertFalse(self.notion.rows[1]["in_trash"])
+        identity = self.saved()["applications"]["CTEST:100.000001"]
+        self.assertEqual(identity["attendance_name"], "휴일근로(2시간)")
+        self.assertEqual(identity["start_date"], "2026-07-20")
+        self.assertEqual(identity["substitute_start_date"], "2026-07-25")
+        self.assertEqual(self.saved()["cancellations"]["CTEST:100.000003"],
+                         {"page_id": "created-1", "completed": True})
+
+    def test_legacy_hourly_work_replacement_source_is_recovered_for_cancel(self):
+        original = slack_message("90.000001", heading="휴일근로(2시간) 신청",
+                                 schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후")
+        self.notion.rows = [attendance(
+            page_id="legacy-work", leave_kind="대휴", time_segment="오후",
+            start_date="2026-07-25", end_date="2026-07-25",
+            source_message_url="https://test-workspace.slack.com/archives/CTEST/p90000001",
+        )]
+        result, _ = self.run_sync([
+            slack_message("100.000001", heading="휴일근로(2시간) 신청 (취소)",
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후"),
+        ], sources=[original])
+        self.assertEqual(result["counts"]["canceled"], 1)
+        self.assertEqual(self.notion.trash_calls, ["legacy-work"])
+        self.assertEqual(self.saved()["applications"]["CTEST:90.000001"]["attendance_name"], "휴일근로(2시간)")
+
+    def test_replacement_time_validation_and_hourly_leave_remain_strict(self):
+        result, _ = self.run_sync([
+            slack_message("100.000001", heading="휴일근로(2시간) 신청",
+                          extra=">휴일대체 일정:"),
+            slack_message("100.000002", heading="휴일근로(2시간) 신청",
+                          extra=">휴일대체 일정: 2월 30일"),
+            slack_message("100.000003", heading="휴일근로(2시간) 신청",
+                          extra=">휴일대체 일정: 7월 25일 09:00-11:00"),
+            slack_message("100.000004", heading="연차(2시간) 신청",
+                          extra=">휴일대체 일정: 7월 25일"),
+        ])
+        self.assertEqual(result["counts"]["deferred"], 4)
         self.assertEqual(result["counts"]["skipped_no_rest_date"], 0)
         self.assertEqual(self.notion.create_calls, [])
+        self.assertEqual(self.notion.trash_calls, [])
 
     def test_hourly_nonleave_classification_honors_custom_exclusions(self):
         self.config["sync"]["excluded_attendance_name_phrases"] = ["교육"]

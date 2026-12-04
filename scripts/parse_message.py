@@ -146,10 +146,12 @@ def parse_message(
     channel_id: str,
     message_ts: str,
     parser_config: dict,
+    *,
+    allow_work_duration: bool = False,
 ) -> ParsedAttendance:
     """Parse one bot message; parser_config remains accepted for compatibility."""
     (attendance_type, heading_segment, status), field_matches = _message_parts(text)
-    if re.search(
+    if not allow_work_duration and re.search(
         r"\(\s*(?:(?:오전|오후)\s*)?(?:"
         r"(?:\d+(?:\.\d+)?\s*)?(?:시간|분)(?:\s*\d+\s*분)?"
         r"|\d{1,2}:\d{2}(?:\s*[-~]\s*\d{1,2}:\d{2})?)\s*\)$", attendance_type

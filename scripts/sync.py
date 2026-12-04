@@ -728,10 +728,14 @@ class SyncEngine:
             return self._run_locked(dry_run=dry_run, now=now)
 
     def _parse(self, message, now):
+        text = _attendance_text(message)
+        attendance_name, has_substitute = inspect_message(text)
+        replacement, _ = _attendance_policy(attendance_name, has_substitute, self.config["sync"])
         return parse_message(
-            _attendance_text(message),
+            text,
             _message_posted_at(message["ts"], now, self.config["sync"]["timezone"]),
             self.config["slack"]["channel_id"], message["ts"], self.config.get("parser", {}),
+            allow_work_duration=replacement,
         )
 
     def _remember(self, store, parsed, person_id, page_id):

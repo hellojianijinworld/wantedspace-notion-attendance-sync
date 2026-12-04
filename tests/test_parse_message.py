@@ -225,6 +225,10 @@ class FieldAndDateParsingTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(parse(message(name + " 신청")).attendance_type, name)
 
+    def test_default_parser_stays_strict_for_hourly_work_with_replacement(self):
+        with self.assertRaisesRegex(parser.ParseError, "time"):
+            parse(message("휴일근로(2시간) 신청", extra=">휴일대체 일정: 7월 25일"))
+
     def test_invalid_dates_and_explicit_unrecognized_time_are_rejected(self):
         for schedule in ("2월 30일", "7월 21일 저녁", "7월 21일 09:00-18:00"):
             with self.subTest(schedule=schedule), self.assertRaises(parser.ParseError):
