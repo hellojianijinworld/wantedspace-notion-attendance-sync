@@ -14,7 +14,7 @@ SKILL_ROOT = Path(sync.__file__).resolve().parents[1]
 
 def configured_files(root):
     config = json.loads(
-        (SKILL_ROOT / "config" / "config.yaml").read_text(encoding="utf-8")
+        (SKILL_ROOT / "config" / "config.example.yaml").read_text(encoding="utf-8")
     )
     config["slack"]["api"]["token_env"] = "SLACK_BOT_TOKEN"
     config["notion"]["api"]["token_env"] = "NOTION_API_KEY"

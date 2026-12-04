@@ -127,7 +127,7 @@ Data source가 여러 개라면 이름을 확인해 해당 표를 선택합니�
 
 ### 설정 파일 편집
 
-처음 설치할 때 [예제 설정 전체](../config/config.example.yaml)를 `config/config.yaml`로 복사한 다음 Slack 항목과 함께 Notion 항목을 채웁니다. 다음은 그 파일의 **`notion` 부분만** 보여 준 것으로, 전체 설정 파일을 이 조각으로 대체하면 안 됩니다. 이미 운영 중이면 실제 설정을 보존하고 필요한 값만 검토해 수정하세요.
+처음 설치할 때 [설치 가이드](installation.md)에 따라 [예제 설정 전체](../config/config.example.yaml)를 저장소 밖 private `config/config.yaml`로 복사한 다음 Slack 항목과 함께 Notion 항목을 채웁니다. 다음은 그 파일의 **`notion` 부분만** 보여 준 것으로, 전체 설정 파일을 이 조각으로 대체하면 안 됩니다. 이미 운영 중이면 실제 설정을 보존하고 필요한 값만 검토해 수정하세요.
 
 ```json
 {
@@ -162,7 +162,7 @@ Data source가 여러 개라면 이름을 확인해 해당 표를 선택합니�
 }
 ```
 
-설정의 API 버전은 현재 예제와 코드가 사용하는 `2026-03-11`을 유지합니다. 토큰은 JSON 설정에 넣지 않고 `config/.env`의 다음 이름에 저장합니다. 아래 값은 placeholder이므로 실제 내부 연결 토큰으로 바꾸세요. Slack 토큰 항목도 기존 설치 안내대로 준비해야 합니다.
+설정의 API 버전은 현재 예제와 코드가 사용하는 `2026-03-11`을 유지합니다. 토큰은 JSON 설정에 넣지 않고 실제 config 옆 private `config/.env`의 다음 이름에 저장합니다. 아래 값은 placeholder이므로 실제 내부 연결 토큰으로 바꾸세요. Slack 토큰 항목도 기존 설치 안내대로 준비해야 합니다.
 
 ```dotenv
 NOTION_API_KEY=<internal-connection-token>
@@ -194,11 +194,15 @@ Formula나 특정 캘린더 필터는 동기화의 필수 조건이 아닙니다
 
 새 설치에서 비어 있는 체크포인트(`last_processed_message_id = null`)로 시작하면 기본적으로 **실행 시점 기준 180일 전부터** 처리합니다. 따라서 새로 만든 표에도 과거 근태가 생성될 수 있습니다. 처음 실행하기 전에 `sync.first_run_days`를 필요한 양의 정수로 조정하고 dry-run 결과를 검토하세요. 기존 운영에 설정 예제를 다시 복사하거나 체크포인트를 초기화해서 시작 범위를 바꾸면 안 됩니다.
 
-저장소 루트에서 순서대로 확인합니다. 아래 명령은 안내이며, 이 가이드를 읽는 것만으로 실행되는 작업은 없습니다.
+[설치 가이드](installation.md)의 서비스 계정과 절대 경로로 순서대로 확인합니다. 아래 명령은 안내이며, 이 가이드를 읽는 것만으로 실행되는 작업은 없습니다.
 
 ```bash
-python3 scripts/sync.py status
-python3 scripts/sync.py dry-run
+"$ATTENDANCE_PYTHON_EXECUTABLE" -B "$ATTENDANCE_CODE_ROOT/scripts/sync.py" status \
+  --config "$ATTENDANCE_PRIVATE_ROOT/config/config.yaml" \
+  --checkpoint "$ATTENDANCE_PRIVATE_ROOT/state/checkpoint.json"
+"$ATTENDANCE_PYTHON_EXECUTABLE" -B "$ATTENDANCE_CODE_ROOT/scripts/sync.py" dry-run \
+  --config "$ATTENDANCE_PRIVATE_ROOT/config/config.yaml" \
+  --checkpoint "$ATTENDANCE_PRIVATE_ROOT/state/checkpoint.json"
 ```
 
 - `status`는 **로컬 설정과 체크포인트의 형식만** 확인해 보여 줍니다. 실제 토큰 값, Notion 접근 권한, 원격 속성 형식, Select 옵션 추가 가능 여부를 검사하지 않습니다.
@@ -209,7 +213,7 @@ dry-run의 예상 생성/취소/건너뛰기/보류 수를 확인한 뒤 실제 
 
 취소는 시각쌍을 포함한 정확한 원본 신청 정보로 대상 하나를 확인하고, 휴지통으로 옮기기 전에 해당 페이지 ID를 저장합니다. 시각 필드가 없던 옛 캐시는 원문에도 시각이 없었다는 증거가 아니므로 취소 전에 원문을 다시 확인합니다. 시각이 빠진 취소나 시각형 원문과 옛 날짜형 행의 불일치는 날짜만 맞춰 삭제하지 않고 보류합니다. 모호함·원문 확인 불가·이전 보류가 있으면 잘못된 삭제 대신 보류합니다. 사유·장소·전체 Slack 본문은 Notion이나 로컬 상태에 저장하지 않습니다.
 
-운영 상태는 다음 두 파일을 **함께 보존·백업**하세요.
+운영 상태는 private 경로의 다음 두 파일을 **함께 보존·백업**하세요. 코드 저장소의 초기 예제 상태로 덮어쓰지 않습니다.
 
 - `state/checkpoint.json`: 어디까지 처리했는지 나타내는 경계
 - `state/checkpoint.json.sync-state.json`: 최소 신청 정보, 취소 대상/완료 기록, 보류 ID. 첫 실제 실행에서 생성될 수 있음

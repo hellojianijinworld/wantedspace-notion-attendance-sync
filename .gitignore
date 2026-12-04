@@ -1,6 +1,9 @@
 config/.env
+config/config.yaml
 state/checkpoint.json
 state/*.sync-state.json
+state/*.lock
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/

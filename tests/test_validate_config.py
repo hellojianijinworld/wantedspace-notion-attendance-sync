@@ -132,13 +132,13 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertNotIn('"token":', rendered)
 
     def test_repository_config_uses_the_supported_dotenv_variable_names(self):
-        config_path = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
+        config_path = Path(__file__).resolve().parents[1] / "config" / "config.example.yaml"
         config = json.loads(config_path.read_text(encoding="utf-8"))
         self.assertEqual(config["slack"]["api"]["token_env"], "SLACK_BOT_TOKEN")
         self.assertEqual(config["notion"]["api"]["token_env"], "NOTION_API_KEY")
 
     def test_repository_config_omits_legacy_parser_mapping_and_calendar_requirements(self):
-        config_path = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
+        config_path = Path(__file__).resolve().parents[1] / "config" / "config.example.yaml"
         config = json.loads(config_path.read_text(encoding="utf-8"))
         self.assertNotIn("parser", config)
         self.assertNotIn("titles", config["sync"])

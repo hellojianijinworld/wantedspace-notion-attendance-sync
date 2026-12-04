@@ -1,37 +1,30 @@
 # WantedSpace → Notion 근태 동기화
 
-Slack의 WantedSpace 근태 메시지를 읽어 Notion 근태 데이터베이스에 동기화하는 의존성 없는 Python 스크립트입니다. LLM 없이 동작하며, 스케줄러는 cron·launchd·n8n 중 하나를 선택할 수 있습니다.
-
-처음 설치한다면 [Notion 설정 가이드](docs/notion-setup.md)에서 두 데이터베이스 생성, 연결 권한, 속성 형식과 data source ID 설정을 먼저 확인하세요.
-
-## 동작 흐름
+Slack의 WantedSpace 근태 메시지를 읽어 Notion 근태 캘린더에 기록하는 **Python 3.11+ CLI**입니다. 표준 라이브러리만 사용하며 LLM이나 별도 패키지가 필요하지 않습니다.
 
 ```text
-Slack conversations.history
-  → scripts/parse_message.py
-  → scripts/sync.py
-  → Notion data source
-  → state/checkpoint.json + checkpoint.json.sync-state.json
+Slack WantedSpace → Python CLI → Notion 근태 캘린더
+                           ↘ private checkpoint + sidecar
 ```
 
-비즈니스 로직은 Python에 있고 n8n은 선택 사항입니다. n8n을 사용할 때는 Schedule Trigger와 HTTP Request로 `runner_server.py`의 `/run`만 호출합니다.
+직접 CLI 실행이 기본입니다. macOS 정기 실행에는 비관리자 서비스 계정의 10분 LaunchDaemon 템플릿을 제공합니다. **Docker와 n8n은 선택 구성**이며 어느 방식을 쓰든 실제 writer는 하나만 활성화합니다.
 
-## 설치
+| 문서 | 내용 |
+|---|---|
+| [설치와 macOS 실행 준비](docs/installation.md) | 검증 SHA clone, Python 3.11+ venv, 저장소 밖 설정/상태, 비활성 plist 준비 |
+| [Notion 설정](docs/notion-setup.md) | 독립 데이터베이스 2개, 연결 권한, 속성 형식, data source ID |
+| [운영·백업·장애 복구](docs/operations.md) | 실행 확인, 상태 쌍 보존, 업데이트, 안전한 재시도 |
+| [Mac 간 이관과 cutover](docs/migration.md) | 기존 writer 정지, 최신 상태 이관, 최종 활성화와 인수인계 |
 
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-cp config/.env.example config/.env
-cp config/config.example.yaml config/config.yaml
-cp state/checkpoint.example.json state/checkpoint.json
-```
+## 설치 원칙
 
-`config/.env`에 다음 토큰을 입력합니다. 토큰 파일은 저장소에 커밋하지 않습니다.
+**배포 브랜치는 `main`**입니다. `git ls-remote "$ATTENDANCE_REPO_URL" refs/heads/main`으로 원격 전체 SHA를 확인하고, 검증한 SHA를 [설치 가이드](docs/installation.md)의 `ATTENDANCE_RELEASE_SHA`에 고정합니다. 설치된 버전은 `git rev-parse HEAD`로 확인합니다.
 
-```dotenv
-SLACK_BOT_TOKEN=xoxb-...
-NOTION_API_KEY=secret_...
-```
+배포할 코드는 브랜치의 최신 상태를 그대로 따라가지 않고 **검토·검증한 전체 commit SHA**에 고정합니다. 시각 범위와 취소 안전성 수정의 기능 기준은 `30c4504`이며, 실제 릴리스의 전체 SHA는 검증 후 `git rev-parse HEAD`로 기록합니다. 이 문서가 포함될 자기 commit SHA를 본문에 미리 적지 않습니다.
+
+코드는 서비스 계정이 읽을 수 있는 별도 release 경로에 clone하고, 실제 `config/config.yaml`·`.env`·checkpoint·sidecar·로그는 **저장소 밖 private 경로**에 둡니다. 디렉터리는 0700, 비밀/상태/로그 파일은 0600으로 서비스 UID가 소유합니다. 현재 `.yaml` 설정은 **JSON 문법**이므로 [예제 전체](config/config.example.yaml)를 기준으로 편집합니다.
+
+[설치 가이드](docs/installation.md)의 계정·경로·테스트·읽기 미리보기를 마쳐도 writer는 아직 켜지지 않습니다. 설치 준비와 실제 활성화를 분리하고 [cutover 게이트](docs/migration.md#cutover-게이트와-활성화)를 통과한 뒤에만 실행합니다. 기존 운영에 빈 checkpoint를 새로 복사하지 않습니다.
 
 ## Notion 설정
 
@@ -66,10 +59,23 @@ Slack의 `시작시간`·`종료시간`, `휴일대체 시작시간`·`휴일대
 
 ## 실행
 
+[설치 가이드](docs/installation.md)에서 정한 절대 경로를 사용합니다. `status`는 로컬 형식 확인, `dry-run`은 실제 API 읽기 미리보기입니다.
+
 ```bash
-python scripts/sync.py status
-python scripts/sync.py dry-run
-python scripts/sync.py run
+"$ATTENDANCE_PYTHON_EXECUTABLE" -B "$ATTENDANCE_CODE_ROOT/scripts/sync.py" status \
+  --config "$ATTENDANCE_PRIVATE_ROOT/config/config.yaml" \
+  --checkpoint "$ATTENDANCE_PRIVATE_ROOT/state/checkpoint.json"
+"$ATTENDANCE_PYTHON_EXECUTABLE" -B "$ATTENDANCE_CODE_ROOT/scripts/sync.py" dry-run \
+  --config "$ATTENDANCE_PRIVATE_ROOT/config/config.yaml" \
+  --checkpoint "$ATTENDANCE_PRIVATE_ROOT/state/checkpoint.json"
+```
+
+실제 Notion 쓰기는 단일 writer 확인과 cutover 뒤에만 실행합니다. 예약 실행 중 수동 `run`을 겹치지 않습니다.
+
+```bash
+"$ATTENDANCE_PYTHON_EXECUTABLE" -B "$ATTENDANCE_CODE_ROOT/scripts/sync.py" run \
+  --config "$ATTENDANCE_PRIVATE_ROOT/config/config.yaml" \
+  --checkpoint "$ATTENDANCE_PRIVATE_ROOT/state/checkpoint.json"
 ```
 
 체크포인트 이후 메시지만 오래된 순서대로 처리합니다. 새 정책 적용을 위해 체크포인트를 초기화하거나 이전 전체 메시지를 다시 처리하지 않습니다. 이전 실행에서 중단된 메시지는 그대로 새 파서로 재시도합니다.
@@ -82,21 +88,18 @@ python scripts/sync.py run
 
 기존 `preview-titles`/`reconcile-titles` 명령은 수동 도구로 남아 있으며 일반 동기화에서는 실행하지 않습니다. 기존 데이터 변경이 필요할 때만 별도로 명시해 사용합니다.
 
-## n8n 선택 구성
+## Docker/n8n 선택 구성
 
-n8n에는 다음 두 노드만 있으면 됩니다.
-
-1. Schedule Trigger: `0,10,20,30,40,50 * * * *`
-2. HTTP Request: `POST http://wantedspace-sync:8787/run`
-
-`runner_server.py`는 `/run`에서 `python3 scripts/sync.py run`을 실행하고 `/health`를 제공합니다. 8787 포트는 외부에 공개하지 않고 n8n 내부 네트워크에서만 사용합니다.
+n8n을 이미 사용한다면 scheduler가 내부 HTTP runner의 `/run`만 호출하게 할 수 있습니다. 정책은 동일한 Python CLI에 있습니다. [선택 구성과 운영 경계](docs/operations.md#dockern8n은-선택-구성)를 확인하고 launchd와 동시에 활성화하지 않습니다.
 
 ## 테스트
 
+Python 3.11+ 가상환경에서 실행합니다.
+
 ```bash
-python -m unittest discover -s tests -p 'test_*.py'
+python3 -B -m unittest discover -s tests -p 'test_*.py'
 ```
 
 ## 보안
 
-실제 `.env`, 체크포인트, Slack/Notion ID와 토큰은 공유 저장소에 넣지 않습니다. 이 저장소의 설정 파일은 예시용 placeholder만 포함합니다.
+실제 config/.env·체크포인트·sidecar·로그와 Slack/Notion ID·토큰은 저장소 밖 private 경로에서 관리합니다. 저장소에는 합성 예제와 비밀 없는 템플릿만 둡니다. 서비스 계정의 sudo 권한, plist의 토큰, SSH 접근 자동 등록은 필요하지 않습니다.
