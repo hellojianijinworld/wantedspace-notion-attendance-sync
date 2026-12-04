@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -19,12 +19,12 @@ try:
     from .manage_checkpoint import load_checkpoint, record_success
     from .parse_message import ParseError, inspect_message, normalize_applicant, parse_message
     from .validate_config import ConfigError, load_and_validate
-    from .sync_state import StateError, SyncState
+    from .sync_state import CLOCK_KEYS, StateError, SyncState
 except ImportError:  # Direct execution: python scripts/sync.py ...
     from manage_checkpoint import load_checkpoint, record_success
     from parse_message import ParseError, inspect_message, normalize_applicant, parse_message
     from validate_config import ConfigError, load_and_validate
-    from sync_state import StateError, SyncState
+    from sync_state import CLOCK_KEYS, StateError, SyncState
 
 
 class SyncError(RuntimeError):
@@ -185,6 +185,23 @@ class SlackClient:
         if len(exact) > 1:
             raise SlackApiError("exact Slack lookup returned duplicate messages")
         return exact[0] if exact else None
+
+
+
+def _schedule_value(value):
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        return value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return date.fromisoformat(value)
+    elif isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise ValueError("schedule must be an ISO date or datetime")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("schedule datetime must include a timezone")
+    return parsed.astimezone(timezone.utc)
 
 
 def _plain_text(property_value):
@@ -364,6 +381,13 @@ class NotionClient:
                 date_value.get("start"), str
             ):
                 raise NotionDataError("attendance page has an invalid date")
+            try:
+                first = _schedule_value(date_value["start"])
+                last = _schedule_value(date_value.get("end") or date_value["start"])
+                if type(first) is not type(last) or last < first:
+                    raise ValueError("inconsistent date range")
+            except (TypeError, ValueError) as exc:
+                raise NotionDataError("attendance page has an invalid date range") from exc
             if not isinstance(title, str) or not title:
                 raise NotionDataError("attendance page has an invalid title")
             if not isinstance(time_segment, str) or not time_segment:
@@ -645,12 +669,19 @@ def _leave_event(parsed, sync_config):
         return None
     if "," in parsed.attendance_type:
         raise DeferredError("attendance name cannot be a Notion Select option (comma)")
-    return {
-        "leave_kind": parsed.attendance_type,
-        "time_segment": (parsed.substitute_time_segment or "종일") if replacement else parsed.time_segment,
-        "start_date": parsed.substitute_start_date if replacement else parsed.start_date,
-        "end_date": parsed.substitute_end_date if replacement else parsed.end_date,
-    }
+    start = parsed.substitute_start_date if replacement else parsed.start_date
+    end = parsed.substitute_end_date if replacement else parsed.end_date
+    segment = (parsed.substitute_time_segment or "종일") if replacement else parsed.time_segment
+    start_time = parsed.substitute_start_time if replacement else parsed.start_time
+    end_time = parsed.substitute_end_time if replacement else parsed.end_time
+    if start_time is not None:
+        zone = ZoneInfo(sync_config["timezone"])
+        start = datetime.combine(start, start_time, tzinfo=zone)
+        end = datetime.combine(end, end_time, tzinfo=zone)
+        def label(clock):
+            return clock.isoformat(timespec="seconds" if clock.second else "minutes")
+        segment = "{}–{}".format(label(start_time), label(end_time))
+    return {"leave_kind": parsed.attendance_type, "time_segment": segment, "start_date": start, "end_date": end}
 
 
 def _same_schedule(row, event, person_id):
@@ -658,13 +689,28 @@ def _same_schedule(row, event, person_id):
         row.get("person_id") == person_id
         and row.get("time_segment") == event["time_segment"]
         and row.get("in_trash") is False
-        and row.get("start_date") == event["start_date"].isoformat()
-        and (row.get("end_date") or row.get("start_date")) == event["end_date"].isoformat()
+        and _schedule_value(row.get("start_date")) == _schedule_value(event["start_date"])
+        and _schedule_value(row.get("end_date") or row.get("start_date")) == _schedule_value(event["end_date"])
     )
 
 
+
+def _same_calendar_schedule(row, event, person_id, timezone_name):
+    if row.get("person_id") != person_id or row.get("in_trash") is not False:
+        return False
+    values = [_schedule_value(value) for value in (
+        row.get("start_date"), row.get("end_date") or row.get("start_date"),
+        event["start_date"], event["end_date"],
+    )]
+    if not any(isinstance(value, datetime) for value in values):
+        return False
+    def day(value):
+        return value.astimezone(ZoneInfo(timezone_name)).date() if isinstance(value, datetime) else value
+    return day(values[0]) == day(values[2]) and day(values[1]) == day(values[3])
+
+
 def _application_identity(parsed, person_id, page_id):
-    return {
+    identity = {
         "attendance_name": parsed.attendance_type,
         "person_id": person_id,
         "start_date": parsed.start_date.isoformat(),
@@ -675,6 +721,11 @@ def _application_identity(parsed, person_id, page_id):
         "substitute_time_segment": (parsed.substitute_time_segment or "종일") if parsed.substitute_start_date else None,
         "page_id": page_id,
     }
+    for name in CLOCK_KEYS:
+        clock = getattr(parsed, name)
+        if clock is not None:
+            identity[name] = clock.isoformat()
+    return identity
 
 
 def _source_timestamp(config, url):
@@ -752,14 +803,18 @@ class SyncEngine:
     def _cancel_target(self, parsed, event, person_id, rows, store, now):
         matches = []
         for row in rows:
-            if not isinstance(row, dict) or not _same_schedule(row, event, person_id):
+            if not isinstance(row, dict):
+                continue
+            same_projection = _same_schedule(row, event, person_id)
+            if not same_projection and not _same_calendar_schedule(row, event, person_id, self.config["sync"]["timezone"]):
                 continue
             source_ts = _source_timestamp(self.config, row.get("source_message_url"))
             if Decimal(source_ts) >= Decimal(parsed.source_message_id):
                 continue
             source_key = self.config["slack"]["channel_id"] + ":" + source_ts
             identity = store.data["applications"].get(source_key)
-            if identity is None:
+            original = None
+            if identity is None or not (set(identity) & CLOCK_KEYS):
                 source = self.slack.fetch_message(source_ts)
                 if source is None:
                     raise DeferredError("application source evidence is unavailable")
@@ -769,11 +824,24 @@ class SyncEngine:
                     raise DeferredError("application source evidence cannot be parsed") from exc
                 if original.action != "apply" or original.applicant_key != parsed.applicant_key:
                     continue
-                identity = self._remember(store, original, person_id, row.get("page_id"))
+                identity = _application_identity(original, person_id, row.get("page_id"))
+                source_event = _leave_event(original, self.config["sync"])
+                if source_event is not None and _same_schedule(row, source_event, person_id):
+                    identity = self._remember(store, original, person_id, row.get("page_id"))
             if identity["page_id"] != row.get("page_id"):
                 raise DeferredError("multiple Notion pages share application source identity")
-            if identity == _application_identity(parsed, person_id, identity["page_id"]):
-                matches.append(row)
+            expected = _application_identity(parsed, person_id, identity["page_id"])
+            if {key: value for key, value in identity.items() if key not in CLOCK_KEYS} != {
+                key: value for key, value in expected.items() if key not in CLOCK_KEYS
+            }:
+                continue
+            if set(identity) & CLOCK_KEYS != set(expected) & CLOCK_KEYS:
+                raise DeferredError("cancellation clock range lacks exact application evidence")
+            if identity != expected:
+                continue
+            if not same_projection:
+                raise DeferredError("application calendar projection requires verified repair")
+            matches.append(row)
         if len(matches) > 1:
             raise DeferredError("multiple exact application candidates")
         return matches[0] if matches else None

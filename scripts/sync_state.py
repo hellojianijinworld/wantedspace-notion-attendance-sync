@@ -6,8 +6,10 @@ from pathlib import Path
 
 try:
     from .manage_checkpoint import _write_checkpoint
+    from .parse_message import _parse_clock_pair
 except ImportError:
     from manage_checkpoint import _write_checkpoint
+    from parse_message import _parse_clock_pair
 
 
 class StateError(ValueError):
@@ -20,8 +22,12 @@ IDENTITY_KEYS = {
 }
 
 
+CLOCK_KEYS = {"start_time", "end_time", "substitute_start_time", "substitute_end_time"}
+
+
 def _identity_valid(value):
-    if not isinstance(value, dict) or set(value) != IDENTITY_KEYS:
+    if (not isinstance(value, dict) or not IDENTITY_KEYS.issubset(value)
+            or set(value) - IDENTITY_KEYS - CLOCK_KEYS):
         return False
     if not all(isinstance(value[key], str) and value[key].strip()
                for key in ("attendance_name", "person_id", "page_id")):
@@ -40,6 +46,10 @@ def _identity_valid(value):
                 return False
             if segment not in ("종일", "오전", "오후"):
                 return False
+        _parse_clock_pair(value, "start_time", "end_time", start, end)
+        first = date.fromisoformat(value["substitute_start_date"]) if value["substitute_start_date"] else None
+        last = date.fromisoformat(value["substitute_end_date"]) if value["substitute_end_date"] else None
+        _parse_clock_pair(value, "substitute_start_time", "substitute_end_time", first, last)
     except (TypeError, ValueError):
         return False
     return True

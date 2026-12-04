@@ -51,10 +51,13 @@ class ForwardSyncTests(unittest.TestCase):
         self.checkpoint.write_text(json.dumps(state("99.000000")), encoding="utf-8")
         self.sidecar = self.checkpoint.with_name("checkpoint.json.sync-state.json")
         self.config = make_config()
+        self.source_history = {}
         self.notion = StoredNotion(mappings=[mapping()])
 
     def run_sync(self, messages=(), *, sources=(), dry_run=False, notion=None):
-        slack = HistorySlack(messages, sources)
+        self.source_history.update((message["ts"], message) for message in messages)
+        self.source_history.update((message["ts"], message) for message in sources)
+        slack = HistorySlack(messages, self.source_history.values())
         result = sync.SyncEngine(self.config, self.checkpoint, slack, notion or self.notion).run(now=NOW, dry_run=dry_run)
         return result, slack
 
@@ -115,29 +118,28 @@ class ForwardSyncTests(unittest.TestCase):
             slack_message("100.000002", heading="휴일근로(3시간) 신청",
                           extra=">휴일대체 일정:"),
         ])
-        self.assertEqual(result["counts"]["created"], 1)
-        self.assertEqual(result["counts"]["deferred"], 1)
+        self.assertEqual(result["counts"]["deferred"], 2)
         self.assertEqual(result["counts"]["skipped_no_rest_date"], 0)
-        self.assertEqual(self.notion.create_calls[0]["kwargs"]["time_segment"], "오후")
+        self.assertEqual(self.notion.create_calls, [])
 
-    def test_hourly_work_uses_replacement_day_or_afternoon_and_cancels_exact_source(self):
+    def test_hourly_work_uses_replacement_clock_ranges_and_cancels_exact_source(self):
         result, _ = self.run_sync([
             slack_message("100.000001", heading="휴일근로(2시간) 신청",
-                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일"),
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일\n>휴일대체 시작시간: 10:00\n>휴일대체 종료시간: 15:00"),
             slack_message("100.000002", heading="휴일근로(3시간) 신청",
-                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후"),
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후\n>휴일대체 시작시간: 15:00\n>휴일대체 종료시간: 19:00"),
             slack_message("100.000003", heading="휴일근로(2시간) 신청 (취소)",
-                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일"),
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일\n>휴일대체 시작시간: 10:00\n>휴일대체 종료시간: 15:00"),
         ])
         self.assertEqual(result["counts"]["created"], 2)
         self.assertEqual(result["counts"]["canceled"], 1)
         self.assertEqual(result["counts"]["deferred"], 0)
         payloads = [call["kwargs"] for call in self.notion.create_calls]
         self.assertEqual([item["leave_kind"] for item in payloads], ["휴일근로(2시간)", "휴일근로(3시간)"])
-        self.assertEqual([item["time_segment"] for item in payloads], ["종일", "오후"])
-        self.assertEqual([item["start_date"].isoformat() for item in payloads], ["2026-07-25"] * 2)
+        self.assertEqual([item["time_segment"] for item in payloads], ["10:00–15:00", "15:00–19:00"])
+        self.assertEqual([item["start_date"].isoformat() for item in payloads], ["2026-07-25T10:00:00+09:00", "2026-07-25T15:00:00+09:00"])
         self.assertEqual([item["title"] for item in payloads],
-                         ["Olivia Kim 종일 휴일근로(2시간)", "Olivia Kim 오후 휴일근로(3시간)"])
+                         ["Olivia Kim 10:00–15:00 휴일근로(2시간)", "Olivia Kim 15:00–19:00 휴일근로(3시간)"])
         self.assertEqual(self.notion.trash_calls, ["created-1"])
         self.assertFalse(self.notion.rows[1]["in_trash"])
         identity = self.saved()["applications"]["CTEST:100.000001"]
@@ -149,15 +151,15 @@ class ForwardSyncTests(unittest.TestCase):
 
     def test_legacy_hourly_work_replacement_source_is_recovered_for_cancel(self):
         original = slack_message("90.000001", heading="휴일근로(2시간) 신청",
-                                 schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후")
+                                 schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후\n>휴일대체 시작시간: 15:00\n>휴일대체 종료시간: 19:00")
         self.notion.rows = [attendance(
-            page_id="legacy-work", leave_kind="대휴", time_segment="오후",
-            start_date="2026-07-25", end_date="2026-07-25",
+            page_id="legacy-work", leave_kind="대휴", time_segment="15:00–19:00",
+            start_date="2026-07-25T15:00:00+09:00", end_date="2026-07-25T19:00:00+09:00",
             source_message_url="https://test-workspace.slack.com/archives/CTEST/p90000001",
         )]
         result, _ = self.run_sync([
             slack_message("100.000001", heading="휴일근로(2시간) 신청 (취소)",
-                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후"),
+                          schedule="7월 20일", extra=">휴일대체 일정: 7월 25일 오후\n>휴일대체 시작시간: 15:00\n>휴일대체 종료시간: 19:00"),
         ], sources=[original])
         self.assertEqual(result["counts"]["canceled"], 1)
         self.assertEqual(self.notion.trash_calls, ["legacy-work"])
