@@ -17,12 +17,12 @@ from zoneinfo import ZoneInfo
 
 try:
     from .manage_checkpoint import load_checkpoint, record_success
-    from .parse_message import ParseError, normalize_applicant, parse_message
+    from .parse_message import ParseError, inspect_message, normalize_applicant, parse_message
     from .validate_config import ConfigError, load_and_validate
     from .sync_state import StateError, SyncState
 except ImportError:  # Direct execution: python scripts/sync.py ...
     from manage_checkpoint import load_checkpoint, record_success
-    from parse_message import ParseError, normalize_applicant, parse_message
+    from parse_message import ParseError, inspect_message, normalize_applicant, parse_message
     from validate_config import ConfigError, load_and_validate
     from sync_state import StateError, SyncState
 
@@ -629,11 +629,19 @@ DEFAULT_EXCLUDED_PHRASES = ("재택근무", "외근", "휴일근로", "휴일근
 LABOR_PHRASES = ("휴일근로", "휴일근무", "연장근로", "연장근무")
 
 
+def _attendance_policy(attendance_name, has_substitute, sync_config):
+    name = "".join(attendance_name.split())
+    replacement = any(phrase in name for phrase in LABOR_PHRASES) and has_substitute
+    phrases = sync_config.get("excluded_attendance_name_phrases", DEFAULT_EXCLUDED_PHRASES)
+    excluded = not replacement and any("".join(phrase.split()) in name for phrase in phrases)
+    return replacement, excluded
+
+
 def _leave_event(parsed, sync_config):
-    name = "".join(parsed.attendance_type.split())
-    replacement = any(phrase in name for phrase in LABOR_PHRASES) and parsed.substitute_start_date is not None
-    excluded = sync_config.get("excluded_attendance_name_phrases", DEFAULT_EXCLUDED_PHRASES)
-    if not replacement and any("".join(phrase.split()) in name for phrase in excluded):
+    replacement, excluded = _attendance_policy(
+        parsed.attendance_type, parsed.substitute_start_date is not None, sync_config
+    )
+    if excluded:
         return None
     if "," in parsed.attendance_type:
         raise DeferredError("attendance name cannot be a Notion Select option (comma)")
@@ -822,10 +830,15 @@ class SyncEngine:
                         store.save()
                         outcome = "canceled"
                 else:
-                    parsed = self._parse(message, now)
-                    event = _leave_event(parsed, self.config["sync"])
+                    attendance_name, has_substitute = inspect_message(_attendance_text(message))
+                    _, excluded = _attendance_policy(attendance_name, has_substitute, self.config["sync"])
+                    if excluded:
+                        event = None
+                    else:
+                        parsed = self._parse(message, now)
+                        event = _leave_event(parsed, self.config["sync"])
                     if event is None:
-                        name = "".join(parsed.attendance_type.split())
+                        name = "".join(attendance_name.split())
                         outcome = "skipped_no_rest_date" if any(phrase in name for phrase in LABOR_PHRASES) else "skipped_non_leave"
                     else:
                         if attendance_rows is None:

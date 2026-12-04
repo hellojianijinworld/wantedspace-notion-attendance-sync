@@ -118,15 +118,26 @@ def _parse_heading(raw: str) -> Tuple[str, Optional[str], str]:
     if segment_match:
         segment = segment_match.group(1)
         core = core[:segment_match.start()].strip()
-    if re.search(
-        r"\(\s*(?:(?:오전|오후)\s*)?(?:"
-        r"(?:\d+(?:\.\d+)?\s*)?(?:시간|분)(?:\s*\d+\s*분)?"
-        r"|\d{1,2}:\d{2}(?:\s*[-~]\s*\d{1,2}:\d{2})?)\s*\)$", core
-    ):
-        raise ParseError("unsupported heading time syntax")
     if not core:
         raise ParseError("missing attendance name")
     return core, segment, status
+
+
+def _message_parts(text):
+    if not isinstance(text, str):
+        raise ParseError("message text must be text")
+    normalized = unescape(text).replace("\r\n", "\n").replace("\r", "\n")
+    headings = list(HEADING_RE.finditer(normalized))
+    if len(headings) != 1:
+        raise ParseError("missing or duplicate attendance heading")
+    heading = _parse_heading(headings[0].group("heading").strip())
+    return heading, list(FIELD_RE.finditer(normalized))
+
+
+def inspect_message(text):
+    """Read the source name and replacement-field presence before schedule validation."""
+    (name, _, _), fields = _message_parts(text)
+    return name, any(match.group("name").strip() == "휴일대체 일정" for match in fields)
 
 
 def parse_message(
@@ -137,19 +148,16 @@ def parse_message(
     parser_config: dict,
 ) -> ParsedAttendance:
     """Parse one bot message; parser_config remains accepted for compatibility."""
-    if not isinstance(text, str):
-        raise ParseError("message text must be text")
-    normalized = unescape(text).replace("\r\n", "\n").replace("\r", "\n")
-
-    headings = list(HEADING_RE.finditer(normalized))
-    if len(headings) != 1:
-        raise ParseError("missing or duplicate attendance heading")
-    attendance_type, heading_segment, status = _parse_heading(
-        headings[0].group("heading").strip()
-    )
+    (attendance_type, heading_segment, status), field_matches = _message_parts(text)
+    if re.search(
+        r"\(\s*(?:(?:오전|오후)\s*)?(?:"
+        r"(?:\d+(?:\.\d+)?\s*)?(?:시간|분)(?:\s*\d+\s*분)?"
+        r"|\d{1,2}:\d{2}(?:\s*[-~]\s*\d{1,2}:\d{2})?)\s*\)$", attendance_type
+    ):
+        raise ParseError("unsupported heading time syntax")
 
     fields = {}
-    for match in FIELD_RE.finditer(normalized):
+    for match in field_matches:
         name = match.group("name").strip()
         if name in IDENTITY_FIELDS and name in fields:
             raise ParseError("duplicate field: {}".format(name))

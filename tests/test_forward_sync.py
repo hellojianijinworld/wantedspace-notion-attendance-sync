@@ -92,6 +92,55 @@ class ForwardSyncTests(unittest.TestCase):
                        slack_message("100.000002", heading="외근 신청")])
         self.assertEqual([call["kwargs"]["leave_kind"] for call in self.notion.create_calls], ["외근"])
 
+    def test_excluded_hourly_work_does_not_defer_or_block_later_cancel(self):
+        result, _ = self.run_sync([
+            slack_message("100.000001"),
+            slack_message("100.000002", heading="휴일근로(2시간) 신청",
+                          schedule="7월 20일 09:00-11:00"),
+            slack_message("100.000003", heading="휴일근로(3시간) 신청",
+                          schedule="7월 20일 11:00-13:00"),
+            slack_message("100.000004", heading="연차 신청 (취소)"),
+        ])
+        self.assertEqual(result["counts"]["skipped_no_rest_date"], 2)
+        self.assertEqual(result["counts"]["deferred"], 0)
+        self.assertEqual(result["counts"]["canceled"], 1)
+        self.assertEqual(self.notion.trash_calls, ["created-1"])
+        self.assertEqual(self.saved()["deferred"], {})
+        self.assertEqual(json.loads(self.checkpoint.read_text())["last_processed_message_id"], "100.000004")
+
+    def test_hourly_labor_with_any_explicit_replacement_field_is_not_early_skipped(self):
+        result, _ = self.run_sync([
+            slack_message("100.000001", heading="휴일근로(2시간) 신청",
+                          extra=">휴일대체 일정: 7월 25일 오후"),
+            slack_message("100.000002", heading="휴일근로(3시간) 신청",
+                          extra=">휴일대체 일정:"),
+        ])
+        self.assertEqual(result["counts"]["deferred"], 2)
+        self.assertEqual(result["counts"]["skipped_no_rest_date"], 0)
+        self.assertEqual(self.notion.create_calls, [])
+
+    def test_hourly_nonleave_classification_honors_custom_exclusions(self):
+        self.config["sync"]["excluded_attendance_name_phrases"] = ["교육"]
+        result, _ = self.run_sync([
+            slack_message("100.000001", heading="교 육(2시간) 신청",
+                          schedule="7월 20일 09:00-11:00"),
+        ])
+        self.assertEqual(result["counts"]["skipped_non_leave"], 1)
+        self.assertEqual(result["counts"]["deferred"], 0)
+        self.assertEqual(self.notion.attendance_reads, 0)
+        self.assertEqual(self.notion.create_calls, [])
+
+    def test_empty_exclusions_and_hourly_leave_still_defer(self):
+        self.config["sync"]["excluded_attendance_name_phrases"] = []
+        result, _ = self.run_sync([
+            slack_message("100.000001", heading="휴일근로(2시간) 신청"),
+            slack_message("100.000002", heading="휴일근로(3시간) 신청"),
+            slack_message("100.000003", heading="연차(3시간) 신청",
+                          extra=">사유: 휴일근로 때문에"),
+        ])
+        self.assertEqual(result["counts"]["deferred"], 3)
+        self.assertEqual(self.notion.create_calls, [])
+
     def test_bad_message_is_deferred_and_next_valid_message_checkpoints(self):
         cases = [slack_message("100.000001", heading="출산,휴가 신청"),
                  slack_message("100.000002", heading="연차(오전) 신청", schedule="7월 20일 오후"),
